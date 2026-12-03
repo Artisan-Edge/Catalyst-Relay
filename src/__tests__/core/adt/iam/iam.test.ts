@@ -103,6 +103,8 @@ describe('parseIamApp', () => {
             appType: 'EXT',
             ui5AppId: '',
             services: [{ name: 'ZB_UI_V4', version: '', type: 'G4BA', typeText: 'OData V4', description: 'Test V4', runtimeType: 'HT', runtimeName: '15E122B2645C406B8A1FBDA02D4534' }],
+            authorizations: [],
+            restrictions: [],
             publishStatus: 'p',
             migrationStatus: '3',
         });
@@ -169,7 +171,7 @@ describe('createIamApp (orchestration)', () => {
         const [result, error] = await createIamApp(STATE, requestor, { appName: 'zb_ext', packageName: 'zbeacon', description: 'Test app', transport: 'TR1', services: [{ name: 'ZB_UI_V4', type: 'G4BA' }] });
 
         expect(error).toBeNull();
-        expect(result).toEqual({ name: 'ZB_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZB_UI_V4'], ui5AppId: '', ui5AppIdReplaced: null, migrated: false, published: true, publishStatus: 'p', steps: { create: 'DONE', services: 'DONE', ui5AppId: 'SKIPPED', migration: 'SKIPPED', publish: 'DONE' } });
+        expect(result).toEqual({ name: 'ZB_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZB_UI_V4'], ui5AppId: '', ui5AppIdReplaced: null, migrated: false, authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsNotProposed: [], published: true, publishStatus: 'p', steps: { create: 'DONE', services: 'DONE', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' } });
         const create = calls.find(c => c.method === 'POST' && c.path === SIA6_PATH)!;
         expect(create.params).toEqual({ corrNr: 'TR1' });
         expect(create.body).toContain('<sia6:appType>EXT</sia6:appType>');
@@ -182,7 +184,7 @@ describe('createIamApp (orchestration)', () => {
         const [result, error] = await createIamApp(STATE, requestor, { appName: 'ZB_EXT', packageName: 'ZBEACON', description: 'x', services: [{ name: 'zb_ui_v4', type: 'G4BA' }] });
 
         expect(error).toBeNull();
-        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', publish: 'DONE' });
+        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' });
         expect(calls.some(c => c.method === 'PUT')).toBe(false);
     });
 

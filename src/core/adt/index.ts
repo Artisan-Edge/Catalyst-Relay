@@ -193,7 +193,17 @@ export {
     publishIamApp,
     MIGRATED_STATUS,
 } from './iam/app';
-export type { IamAppChanges, IamAppSaveResult } from './iam/app';
+export type { IamAppChanges, IamAppSaveResult, IamAppDocumentAdditions } from './iam/app';
+export {
+    readIamAuthObjectDetail,
+    proposeIamAppRestrictions,
+    authItemMatches,
+    hasIamAuthorization,
+    hasIamRestriction,
+    checkIamAuthorization,
+    unlistedIamAuthFields,
+} from './iam/appAuthorizations';
+export type { IamAuthObjectDetail, IamAuthorizationAddition } from './iam/appAuthorizations';
 export { iamName, iamDescription, requireSamePackage } from './iam/helpers';
 export {
     createBusinessCatalogObject,
@@ -225,6 +235,12 @@ export type {
     IamObjectKind,
     IamServiceRef,
     IamAppService,
+    IamAppAuthorization,
+    IamAuthFieldsLeftOpen,
+    IamAuthFieldRange,
+    IamAuthFieldValues,
+    IamAppAuthItem,
+    IamAppRestriction,
     IamAppInfo,
     IamPublishStatus,
     IamPublishOptions,
