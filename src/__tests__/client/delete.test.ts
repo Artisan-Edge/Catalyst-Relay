@@ -7,6 +7,7 @@
  * - A missing object is not_found without a lock or delete (SAP answers MSAG deletes with success)
  * - Generated lock modules only stand for lock objects in the set (EZA/EZB)
  * - A where-used hit from a group's generated include orders the group before the table
+ * - A hit of an unconfigured type blocks, unless its URI lies under a group in the set
  */
 
 import { describe, it, expect } from 'bun:test';
@@ -213,6 +214,25 @@ describe('table with its maintenance function group', () => {
 
     it('maps an include hit without a URI by its L<group>xxx name', async () => {
         const sap = fakeSap([exists, whereUsed({ [TABLE_URI]: [{ name: 'LZCAT_FGT00', type: 'PROG/I', uri: '' }] })]);
+        const [, error] = await deleteObjects(loggedIn(), sap.requestor, [TABLE, { name: 'ZCAT_FG', extension: 'asfugr' }]);
+
+        expect(error).toBeNull();
+        expect(deletes(sap.calls)[0]).toBe('/sap/bc/adt/functions/groups/zcat_fg');
+    });
+});
+
+describe('unconfigured where-used hits', () => {
+    it('blocks the delete of a domain a table type still uses', async () => {
+        const sap = fakeSap([exists, whereUsed({ '/sap/bc/adt/ddic/domains/zdom': [{ name: 'ZTT', type: 'TTYP/DA', uri: '/sap/bc/adt/ddic/tabletypes/ztt' }] })]);
+        const [, error] = await deleteObjects(loggedIn(), sap.requestor, [{ name: 'ZDOM', extension: 'asdoma' }]);
+
+        expect(error).toBeInstanceOf(ExternalReferencesError);
+        expect((error as ExternalReferencesError).references[0]!.referencedBy).toMatchObject({ name: 'ZTT', extension: 'adt:TTYP/DA', adtType: 'TTYP/DA' });
+        expect(deletes(sap.calls)).toEqual([]);
+    });
+
+    it('maps a hit under a function group in the set to that group', async () => {
+        const sap = fakeSap([exists, whereUsed({ [TABLE_URI]: [{ name: 'SAPLZCAT_FG', type: 'FUGR/PX', uri: '/sap/bc/adt/functions/groups/zcat_fg/source/main' }] })]);
         const [, error] = await deleteObjects(loggedIn(), sap.requestor, [TABLE, { name: 'ZCAT_FG', extension: 'asfugr' }]);
 
         expect(error).toBeNull();

@@ -1,10 +1,12 @@
 /**
  * Create IAM app method (orchestration)
  *
- * Sequences create → one full-document save (new services, UI5 app ID, migration) → publish
+ * Sequences create → one full-document save (new services, UI5 app ID, migration, authorizations)
+ * → a save of the restriction types SAP proposes for the requested authorizations → publish
  * locally. Re-running is safe: an existing app is reused (it must be in the requested package),
- * listed services and an equal UI5 app ID are skipped (re-checked under the lock), and
- * migrationStatus is only set on a customer EXT app whose element is empty. The description is
+ * listed services, an equal UI5 app ID, authorizations and restriction types already on the app
+ * are skipped (re-checked under the lock), nothing is removed, and migrationStatus is only set on
+ * a customer EXT app whose element is empty. The description is
  * set on create only. The publish always runs (unless disabled): publishStatus reads 'p' even
  * before the first publish. A failed or pending publish is returned as publishError beside the
  * rest of the result.
@@ -37,9 +39,14 @@ export async function createIamApp(
         ui5AppId: '',
         ui5AppIdReplaced: null,
         migrated: false,
+        authorizationsAdded: [],
+        fieldsLeftOpen: [],
+        authorizationsNotRequested: [],
+        restrictionsAdded: [],
+        restrictionsNotProposed: [],
         published: false,
         publishStatus: '',
-        steps: { create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', publish: 'SKIPPED' },
+        steps: { create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'SKIPPED' },
     };
 
     // Step 1: Create the app unless it exists (an existing one must be in the requested package and of the requested type).
@@ -69,7 +76,8 @@ export async function createIamApp(
     }
     result.ui5AppId = app.ui5AppId;
 
-    // Step 2: Save what differs in one locked PUT (re-checked against the document read under the lock).
+    // Step 2: Save what differs in one locked PUT (re-checked against the document read under the lock),
+    // then the proposed restriction types of the requested authorizations.
     const missing = options.services.filter(service => !adt.isServiceListed(app.services, service));
     const wantedUi5AppId = options.ui5AppId ? adt.iamName(options.ui5AppId) : '';
     const changes: IamAppChanges = {};
@@ -81,6 +89,7 @@ export async function createIamApp(
     }
     if (wantedUi5AppId && wantedUi5AppId !== app.ui5AppId.toUpperCase()) changes.ui5AppId = wantedUi5AppId;
     if (adt.needsMigration(app)) changes.migrationStatus = adt.MIGRATED_STATUS;
+    if (options.authorizations) changes.authorizations = options.authorizations;
 
     if (Object.keys(changes).length > 0) {
         const [saved, saveErr] = await adt.saveIamAppChanges(requestor, name, changes, options.transport);
@@ -99,6 +108,13 @@ export async function createIamApp(
             result.migrated = true;
             result.steps.migration = 'DONE';
         }
+        result.authorizationsAdded = saved.authorizationsAdded;
+        result.fieldsLeftOpen = saved.fieldsLeftOpen;
+        result.authorizationsNotRequested = saved.authorizationsNotRequested;
+        result.restrictionsAdded = saved.restrictionsAdded;
+        result.restrictionsNotProposed = saved.restrictionsNotProposed;
+        if (saved.authorizationsAdded.length > 0) result.steps.authorizations = 'DONE';
+        if (saved.restrictionsAdded.length > 0) result.steps.restrictions = 'DONE';
         result.changed ||= saved.saved;
     }
 

@@ -91,6 +91,12 @@ export type {
     IamServiceType,
     IamServiceRef,
     IamAppService,
+    IamAppAuthorization,
+    IamAuthFieldsLeftOpen,
+    IamAuthFieldRange,
+    IamAuthFieldValues,
+    IamAppAuthItem,
+    IamAppRestriction,
     IamAppInfo,
     IamPublishStatus,
     CreateIamAppOptions,
@@ -197,6 +203,9 @@ export { ATTRIBUTE_EXTENSIONS } from './core/adt';
 
 // Object type registry (extension ↔ ADT type); ObjectConfig.hasAttributes / sourceFormat / affJson / kind / cdsSource describe each type
 export { OBJECT_CONFIG_MAP, getConfigByExtension, getConfigByType } from './core/adt';
+
+// Where-used hit of a type with no config: extension `adt:<ADT type>` (raw type also in Dependency.adtType)
+export { isUnmappedExtension } from './core/adt';
 export type { ConfiguredExtension, SourceFormat, AffJsonRules, AffJsonDefault } from './core/adt';
 
 // URI of a Fiori app variant (ADVC/LRP) for checkDeletion / deleteByUri (no HTTP)

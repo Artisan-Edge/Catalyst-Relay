@@ -3,7 +3,7 @@
  */
 
 import type { ObjectRef } from '../../../types/requests';
-import type { Dependency } from '../discovery/whereUsed';
+import { isUnmappedExtension, type Dependency } from '../discovery/whereUsed';
 import { OBJECT_CONFIG_MAP } from '../types';
 import { FUNCTION_GROUP_INCLUDE, FUNCTION_MODULE, containerFromIncludeName, groupFromMainProgramName, groupFromUri, isFunctionGroup, isFunctionGroupInclude } from './names';
 
@@ -30,13 +30,19 @@ export function isOwnGroupReference(object: ObjectRef, dep: Dependency): boolean
 
 /**
  * The group in the set a where-used hit belongs to: an include (e.g. a maintenance group's
- * generated LZFOOT00), module or main program of that group. Null for anything else.
+ * generated LZFOOT00), module or main program of that group, or a hit of an unconfigured type
+ * whose URI lies under that group. Null for anything else.
  *
  * @param dep - Where-used hit
  * @param groups - Names (uppercase) of the function groups being deleted
  */
 export function owningGroupInSet(dep: Dependency, groups: ReadonlySet<string>): string | null {
-    if (groups.size === 0 || isFunctionGroup(dep) || !PART_EXTENSIONS.includes(dep.extension)) return null;
+    if (groups.size === 0 || isFunctionGroup(dep)) return null;
+    if (isUnmappedExtension(dep.extension)) {
+        const group = dep.uri ? groupFromUri(dep.uri) : null;
+        return group && groups.has(group) ? group : null;
+    }
+    if (!PART_EXTENSIONS.includes(dep.extension)) return null;
     const group = (dep.uri ? groupFromUri(dep.uri) : null)
         ?? (INCLUDE_EXTENSIONS.includes(dep.extension) ? containerFromIncludeName(dep.name) : null)
         ?? groupFromMainProgramName(dep.name);

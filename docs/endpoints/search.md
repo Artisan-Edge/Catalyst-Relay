@@ -244,12 +244,16 @@ Array of object references:
 
 Array of dependency arrays (one per input object):
 
-| Field       | Type   | Description              |
-| ----------- | ------ | ------------------------ |
-| `name`      | string | Dependent object name    |
-| `extension` | string | File extension           |
-| `package`   | string | Containing package       |
-| `usageType` | string | Type of usage/dependency |
+| Field       | Type   | Description                                                                              |
+| ----------- | ------ | ---------------------------------------------------------------------------------------- |
+| `name`      | string | Dependent object name                                                                    |
+| `extension` | string | File extension; `adt:<ADT type>` (e.g. `adt:TTYP/DA`) for a type relay has no config for |
+| `package`   | string | Containing package                                                                       |
+| `usageType` | string | Type of usage/dependency                                                                 |
+| `uri`       | string | ADT URI of the dependent object (optional)                                               |
+| `adtType`   | string | ADT type SAP reported (e.g. `TABL/DS`)                                                   |
+
+Packages and other containers in SAP's result tree are not dependencies. A hit of an unconfigured type inside an object (e.g. a method) is reported as that object, once.
 
 ### Example
 
@@ -359,9 +363,11 @@ if (whereUsedErr) {
 // dependencies: Dependency[]
 // Dependency = {
 //     name: string,
-//     extension: string,
+//     extension: string,   // 'adt:<ADT type>' when unconfigured (isUnmappedExtension)
 //     package: string,
-//     usageType: string
+//     usageType: string,
+//     uri?: string,
+//     adtType?: string
 // }
 
 console.log(`Found ${dependencies.length} objects using ${obj.name}:`);

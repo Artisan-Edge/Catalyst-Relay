@@ -1,12 +1,14 @@
 /**
- * IAM App (SIA6) — create, read, change (services, UI5 app ID, migration) and publish an IAM app
+ * IAM App (SIA6) — create, read, change (services, UI5 app ID, migration, authorizations and
+ * restriction types) and publish an IAM app
  */
 
 import { XMLSerializer } from '@xmldom/xmldom';
 import type { AsyncResult, Result } from '../../../types/result';
 import { ok, err } from '../../../types/result';
 import type { AdtRequestor } from '../types';
-import type { IamAppInfo, IamAppService, IamPublishOptions, IamServiceRef } from './types';
+import type { IamAppAuthorization, IamAppAuthItem, IamAuthFieldsLeftOpen, IamAppInfo, IamAppRestriction, IamAppService, IamPublishOptions, IamServiceRef } from './types';
+import type { IamAuthObjectDetail, IamAuthorizationAddition } from './appAuthorizations';
 import type { IamPublishError } from './publish';
 import { escapeXml, safeParseXml } from '../../utils/xml';
 import { checkResponse } from '../helpers';
@@ -24,6 +26,19 @@ import {
     unlockIamObject,
 } from './helpers';
 import { publishAndWait } from './publish';
+import {
+    appendIamAuthorizations,
+    appendIamRestrictions,
+    authItemMatches,
+    checkIamAuthorization,
+    hasIamAuthorization,
+    hasIamRestriction,
+    parseAppAuthorizations,
+    proposeIamAppRestrictions,
+    readIamAuthObjectDetail,
+    sameIamAuthorization,
+    unlistedIamAuthFields,
+} from './appAuthorizations';
 import { isServiceListed, splitServiceName } from './serviceName';
 
 const SIA6_NS = 'http://www.sap.com/iam/sia6';
@@ -50,6 +65,16 @@ export interface IamAppChanges {
     services?: Record<string, string>[];
     ui5AppId?: string;
     migrationStatus?: string;
+    /** Authorizations to add (add-only); a second save then adds the restriction types SAP proposes */
+    authorizations?: IamAppAuthorization[];
+}
+
+/** Document edits that need SAP lookups first (see applyIamAppChanges) */
+export interface IamAppDocumentAdditions {
+    /** The objects of changes.authorizations, as auth/detail returned them */
+    authDetails?: IamAuthObjectDetail[];
+    /** Restriction types to append */
+    restrictions?: IamAppRestriction[];
 }
 
 /** What a save applied, after re-checking the document read under the lock */
@@ -62,6 +87,22 @@ export interface IamAppSaveResult {
     previousUi5AppId: string | null;
     /** migrationStatus was set */
     migrated: boolean;
+    /** Requested authorizations appended */
+    authorizationsAdded: IamAppAuthorization[];
+    /** Per authorization appended: object fields it named neither open nor fixed (written empty) */
+    fieldsLeftOpen: IamAuthFieldsLeftOpen[];
+    /** Authorization instances on the app that no requested authorization matches ([] when none were requested) */
+    authorizationsNotRequested: IamAppAuthItem[];
+    /** Proposed restriction types appended */
+    restrictionsAdded: IamAppRestriction[];
+    /** Restriction types on the app the proposal does not list ([] when no proposal was read) */
+    restrictionsNotProposed: IamAppRestriction[];
+}
+
+// One locked save: what it applied, and the app as read under the lock (before the PUT)
+interface SavePass {
+    result: IamAppSaveResult;
+    current: IamAppInfo;
 }
 
 /**
@@ -147,6 +188,7 @@ export function parseIamApp(xml: string, name: string): Result<IamAppInfo, Error
     }
 
     const packageRef = root.getElementsByTagNameNS(ADTCORE_NS, 'packageRef')[0];
+    const { authorizations, restrictions } = parseAppAuthorizations(root);
     return ok({
         name: root.getAttributeNS(ADTCORE_NS, 'name') || name.toUpperCase(),
         description: root.getAttributeNS(ADTCORE_NS, 'description') ?? '',
@@ -154,6 +196,8 @@ export function parseIamApp(xml: string, name: string): Result<IamAppInfo, Error
         appType: childText(root, 'appType'),
         ui5AppId: childText(root, 'ui5AppId'),
         services,
+        authorizations,
+        restrictions,
         publishStatus: childText(root, 'publishStatus'),
         migrationStatus: root.getElementsByTagNameNS(SIA6_NS, 'migrationStatus')[0] ? childText(root, 'migrationStatus') : null,
     });
@@ -225,11 +269,17 @@ export async function resolveIamServices(
 
 /**
  * Save changes in one locked full-document PUT: read the app under the lock, drop what it already
- * has (services listed, equal ui5AppId, migration not pending), PUT the rest back, unlock.
+ * has (services listed, equal ui5AppId, migration not pending, authorizations present), PUT the
+ * rest back, unlock.
+ *
+ * With authorizations (add-only): each missing one's object is looked up (auth/detail) and an
+ * instance appended. While a requested authorization is on the app, a second locked save appends
+ * the restriction types SAP proposes from the saved authorizations that the app lacks. A final read
+ * checks that SAP kept everything appended (it drops unknown restriction types without a message).
  *
  * @param client - ADT client
  * @param name - IAM app name
- * @param changes - Resolved services to append, UI5 app ID, migration status
+ * @param changes - Resolved services to append, UI5 app ID, migration status, authorizations
  * @param transport - Transport request
  * @returns What was applied, or error
  */
@@ -240,16 +290,42 @@ export async function saveIamAppChanges(
     transport?: string
 ): AsyncResult<IamAppSaveResult, Error> {
     const appName = iamName(name);
-    const [lockHandle, lockErr] = await lockIamObject(client, 'sia6', appName);
-    if (lockErr) return err(lockErr);
+    const requested = changes.authorizations;
+    if (requested === undefined) {
+        const [pass, passErr] = await savePass(client, appName, changes, transport);
+        if (passErr) return err(passErr);
+        return ok(pass.result);
+    }
 
-    const [saved, saveErr] = await putChanges(client, appName, changes, lockHandle, transport);
+    // Pass 1: services, ui5AppId, migration and missing authorizations (no lock when nothing is missing)
+    const [first, firstErr] = await saveUnlessComplete(client, appName, changes, requested, transport);
+    if (firstErr) return err(firstErr);
+    const { current } = first;
+    const result: IamAppSaveResult = {
+        ...first.result,
+        authorizationsNotRequested: current.authorizations.filter(item => !requested.some(wanted => authItemMatches(item, wanted))),
+    };
 
-    // Always release the lock, even if the save failed.
-    const [, unlockErr] = await unlockIamObject(client, 'sia6', appName, lockHandle);
-    if (saveErr) return err(saveErr);
-    if (unlockErr) return err(unlockErr);
-    return ok(saved);
+    // Pass 2: the restriction types SAP proposes from the saved authorizations
+    const onApp = result.authorizationsAdded.length > 0 || requested.some(wanted => hasIamAuthorization(current.authorizations, wanted));
+    if (onApp) {
+        const [proposed, proposalErr] = await proposeIamAppRestrictions(client, appName);
+        if (proposalErr) return err(proposalErr);
+        result.restrictionsNotProposed = current.restrictions.filter(restriction => !hasIamRestriction(proposed, restriction.id));
+
+        if (proposed.some(restriction => !hasIamRestriction(current.restrictions, restriction.id))) {
+            const [added, addErr] = await withAppLock(client, appName, lockHandle => putRestrictions(client, appName, proposed, lockHandle, transport));
+            if (addErr) return err(addErr);
+            result.restrictionsAdded = added;
+            if (added.length > 0) result.saved = true;
+        }
+    }
+
+    // Verify: SAP answers 200 even when it drops what it does not know
+    if (result.authorizationsAdded.length === 0 && result.restrictionsAdded.length === 0) return ok(result);
+    const [, verifyErr] = await verifyAdded(client, appName, result.authorizationsAdded, result.restrictionsAdded);
+    if (verifyErr) return err(verifyErr);
+    return ok(result);
 }
 
 /**
@@ -277,6 +353,43 @@ export async function publishIamApp(
     }, options);
 }
 
+// Lock, save the changes the app lacks, unlock.
+async function savePass(client: AdtRequestor, appName: string, changes: IamAppChanges, transport?: string): AsyncResult<SavePass, Error> {
+    return withAppLock(client, appName, lockHandle => putChanges(client, appName, changes, lockHandle, transport));
+}
+
+// Pass 1 of a save with authorizations: no lock when only authorizations were asked for and the app has them all.
+async function saveUnlessComplete(
+    client: AdtRequestor,
+    appName: string,
+    changes: IamAppChanges,
+    requested: readonly IamAppAuthorization[],
+    transport?: string
+): AsyncResult<SavePass, Error> {
+    const hasOtherChanges = Object.keys(changes).some(key => key !== 'authorizations');
+    if (hasOtherChanges) return savePass(client, appName, changes, transport);
+
+    const [current, readErr] = await readIamApp(client, appName);
+    if (readErr) return err(readErr);
+    if (!current) return err(new Error(`IAM app ${appName} does not exist`));
+    if (requested.some(wanted => !hasIamAuthorization(current.authorizations, wanted))) return savePass(client, appName, changes, transport);
+    return ok({ result: emptySaveResult(), current });
+}
+
+// Lock the app, run the work, always unlock.
+async function withAppLock<T>(client: AdtRequestor, appName: string, work: (lockHandle: string) => AsyncResult<T, Error>): AsyncResult<T, Error> {
+    const [lockHandle, lockErr] = await lockIamObject(client, 'sia6', appName);
+    if (lockErr) return err(lockErr);
+
+    const [value, workErr] = await work(lockHandle);
+
+    // Always release the lock, even if the save failed.
+    const [, unlockErr] = await unlockIamObject(client, 'sia6', appName, lockHandle);
+    if (workErr) return err(workErr);
+    if (unlockErr) return err(unlockErr);
+    return ok(value);
+}
+
 // GET the document under the lock, keep only what it lacks, PUT it back.
 async function putChanges(
     client: AdtRequestor,
@@ -284,25 +397,65 @@ async function putChanges(
     changes: IamAppChanges,
     lockHandle: string,
     transport?: string
-): AsyncResult<IamAppSaveResult, Error> {
+): AsyncResult<SavePass, Error> {
+    const [read, readErr] = await readAppDocument(client, appName);
+    if (readErr) return err(readErr);
+    const { xml, current } = read;
+
+    const pending = pendingChanges(current, changes);
+    const result: IamAppSaveResult = {
+        ...emptySaveResult(),
+        services: pending.services ?? [],
+        previousUi5AppId: pending.ui5AppId !== undefined ? current.ui5AppId : null,
+        migrated: pending.migrationStatus !== undefined,
+        authorizationsAdded: pending.authorizations ?? [],
+    };
+    if (Object.keys(pending).length === 0) return ok({ result, current });
+
+    const [authDetails, detailErr] = await readAuthObjects(client, appName, pending.authorizations ?? []);
+    if (detailErr) return err(detailErr);
+
+    const [body, buildErr] = applyIamAppChanges(xml, pending, { authDetails });
+    if (buildErr) return err(buildErr);
+
+    const [, putErr] = await putAppDocument(client, appName, body, lockHandle, transport);
+    if (putErr) return err(putErr);
+    return ok({ result: { ...result, saved: true, fieldsLeftOpen: fieldsLeftOpen(pending.authorizations ?? [], authDetails) }, current });
+}
+
+// Pass 2 under the lock: append the proposed restriction types the app still lacks.
+async function putRestrictions(
+    client: AdtRequestor,
+    appName: string,
+    proposed: readonly IamAppRestriction[],
+    lockHandle: string,
+    transport?: string
+): AsyncResult<IamAppRestriction[], Error> {
+    const [read, readErr] = await readAppDocument(client, appName);
+    if (readErr) return err(readErr);
+
+    const missing = proposed.filter(restriction => !hasIamRestriction(read.current.restrictions, restriction.id));
+    if (missing.length === 0) return ok([]);
+
+    const [body, buildErr] = applyIamAppChanges(read.xml, {}, { restrictions: missing });
+    if (buildErr) return err(buildErr);
+
+    const [, putErr] = await putAppDocument(client, appName, body, lockHandle, transport);
+    if (putErr) return err(putErr);
+    return ok(missing);
+}
+
+// The app document as read, and parsed.
+async function readAppDocument(client: AdtRequestor, appName: string): AsyncResult<{ xml: string; current: IamAppInfo }, Error> {
     const [xml, readErr] = await readIamDocument(client, 'sia6', appName);
     if (readErr) return err(readErr);
     if (xml === null) return err(new Error(`IAM app ${appName} does not exist`));
     const [current, parseErr] = parseIamApp(xml, appName);
     if (parseErr) return err(parseErr);
+    return ok({ xml, current });
+}
 
-    const pending = pendingChanges(current, changes);
-    const result: IamAppSaveResult = {
-        saved: false,
-        services: pending.services ?? [],
-        previousUi5AppId: pending.ui5AppId !== undefined ? current.ui5AppId : null,
-        migrated: pending.migrationStatus !== undefined,
-    };
-    if (Object.keys(pending).length === 0) return ok(result);
-
-    const [body, buildErr] = applyIamAppChanges(xml, pending);
-    if (buildErr) return err(buildErr);
-
+async function putAppDocument(client: AdtRequestor, appName: string, body: string, lockHandle: string, transport?: string): AsyncResult<void, Error> {
     const params: Record<string, string> = { lockHandle };
     if (transport) params['corrNr'] = transport;
 
@@ -316,7 +469,72 @@ async function putChanges(
 
     const [, checkErr] = await checkResponse(response, requestErr, `Failed to save IAM app ${appName}`);
     if (checkErr) return err(checkErr);
-    return ok({ ...result, saved: true });
+    return ok(undefined);
+}
+
+// auth/detail once per object; each authorization is checked against its object's fields.
+async function readAuthObjects(
+    client: AdtRequestor,
+    appName: string,
+    authorizations: readonly IamAppAuthorization[]
+): AsyncResult<IamAuthObjectDetail[], Error> {
+    const details: IamAuthObjectDetail[] = [];
+    for (const authorization of authorizations) {
+        let detail = details.find(known => iamName(known.authObject) === iamName(authorization.authObject));
+        if (!detail) {
+            const [read, readErr] = await readIamAuthObjectDetail(client, appName, authorization.authObject);
+            if (readErr) return err(readErr);
+            details.push(read);
+            detail = read;
+        }
+        const [, checkErr] = checkIamAuthorization(authorization, detail);
+        if (checkErr) return err(checkErr);
+    }
+    return ok(details);
+}
+
+// Re-read the app and fail on anything appended that SAP did not keep.
+async function verifyAdded(
+    client: AdtRequestor,
+    appName: string,
+    authorizations: readonly IamAppAuthorization[],
+    restrictions: readonly IamAppRestriction[]
+): AsyncResult<void, Error> {
+    const [app, readErr] = await readIamApp(client, appName);
+    if (readErr) return err(readErr);
+    if (!app) return err(new Error(`IAM app ${appName} does not exist after saving it`));
+
+    const lost = [
+        ...authorizations.filter(wanted => !hasIamAuthorization(app.authorizations, wanted)).map(wanted => `authorization ${iamName(wanted.authObject)}`),
+        ...restrictions.filter(restriction => !hasIamRestriction(app.restrictions, restriction.id)).map(restriction => `restriction type ${restriction.id}`),
+    ];
+    if (lost.length === 0) return ok(undefined);
+    return err(new Error(`IAM app ${appName} was saved, but SAP did not keep ${lost.join(', ')}`));
+}
+
+// Per authorization written: the object's fields it did not name (an authorization naming them all is not listed)
+function fieldsLeftOpen(authorizations: readonly IamAppAuthorization[], details: readonly IamAuthObjectDetail[]): IamAuthFieldsLeftOpen[] {
+    const report: IamAuthFieldsLeftOpen[] = [];
+    for (const authorization of authorizations) {
+        const detail = details.find(known => iamName(known.authObject) === iamName(authorization.authObject));
+        const fields = detail ? unlistedIamAuthFields(authorization, detail) : [];
+        if (fields.length > 0) report.push({ authObject: iamName(authorization.authObject), fields });
+    }
+    return report;
+}
+
+function emptySaveResult(): IamAppSaveResult {
+    return {
+        saved: false,
+        services: [],
+        previousUi5AppId: null,
+        migrated: false,
+        authorizationsAdded: [],
+        fieldsLeftOpen: [],
+        authorizationsNotRequested: [],
+        restrictionsAdded: [],
+        restrictionsNotProposed: [],
+    };
 }
 
 // The changes the current document still lacks (another session may have saved some since the caller read it)
@@ -326,6 +544,10 @@ function pendingChanges(current: IamAppInfo, changes: IamAppChanges): IamAppChan
     if (services.length > 0) pending.services = services;
     if (changes.ui5AppId !== undefined && changes.ui5AppId.toUpperCase() !== current.ui5AppId.toUpperCase()) pending.ui5AppId = changes.ui5AppId;
     if (changes.migrationStatus !== undefined && current.migrationStatus === '') pending.migrationStatus = changes.migrationStatus;
+    const authorizations = (changes.authorizations ?? [])
+        .filter((wanted, index, all) => all.findIndex(other => sameIamAuthorization(other, wanted)) === index)
+        .filter(wanted => !hasIamAuthorization(current.authorizations, wanted));
+    if (authorizations.length > 0) pending.authorizations = authorizations;
     return pending;
 }
 
@@ -342,10 +564,12 @@ export function serviceRefOf(row: Record<string, string>): IamServiceRef {
  *
  * @param xml - IAM app blues XML as read
  * @param changes - Service rows to append, UI5 app ID and migration status to set (migrationStatus only
- *   where the element exists; SAP owns whether it is there)
+ *   where the element exists; SAP owns whether it is there), authorizations to append
+ * @param additions - Each authorization's object detail (required with changes.authorizations) and
+ *   restriction types to append
  * @returns The document to PUT, or error
  */
-export function applyIamAppChanges(xml: string, changes: IamAppChanges): Result<string, Error> {
+export function applyIamAppChanges(xml: string, changes: IamAppChanges, additions: IamAppDocumentAdditions = {}): Result<string, Error> {
     const [doc, parseErr] = safeParseXml(xml);
     if (parseErr) return err(parseErr);
     const root = doc.documentElement;
@@ -377,6 +601,21 @@ export function applyIamAppChanges(xml: string, changes: IamAppChanges): Result<
 
     if (changes.ui5AppId !== undefined) setChildText(doc, content, 'ui5AppId', changes.ui5AppId, 'appType');
     if (changes.migrationStatus !== undefined) setChildText(doc, content, 'migrationStatus', changes.migrationStatus, null);
+
+    const additionsWithDetail: IamAuthorizationAddition[] = [];
+    for (const authorization of changes.authorizations ?? []) {
+        const detail = additions.authDetails?.find(known => iamName(known.authObject) === iamName(authorization.authObject));
+        if (!detail) return err(new Error(`No detail of authorization object ${iamName(authorization.authObject)} to build it from`));
+        additionsWithDetail.push({ authorization, detail });
+    }
+    if (additionsWithDetail.length > 0) {
+        const [, authErr] = appendIamAuthorizations(doc, root, additionsWithDetail);
+        if (authErr) return err(authErr);
+    }
+    if (additions.restrictions && additions.restrictions.length > 0) {
+        const [, restrictionErr] = appendIamRestrictions(doc, root, additions.restrictions);
+        if (restrictionErr) return err(restrictionErr);
+    }
 
     return ok(new XMLSerializer().serializeToString(doc));
 }

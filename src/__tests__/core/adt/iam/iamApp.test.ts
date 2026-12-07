@@ -160,8 +160,10 @@ describe('createIamApp with INA1 and ui5AppId', () => {
 
         expect(error).toBeNull();
         expect(result).toEqual({
-            name: 'ZSNAP_BC_CLI_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZSNAP_BC_MDA_SB'], ui5AppId: 'ZSNAP_BC_UIAD_LEAN2', ui5AppIdReplaced: null, migrated: true, published: true, publishStatus: 'p',
-            steps: { create: 'DONE', services: 'DONE', ui5AppId: 'DONE', migration: 'DONE', publish: 'DONE' },
+            name: 'ZSNAP_BC_CLI_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZSNAP_BC_MDA_SB'], ui5AppId: 'ZSNAP_BC_UIAD_LEAN2', ui5AppIdReplaced: null, migrated: true,
+            authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsNotProposed: [],
+            published: true, publishStatus: 'p',
+            steps: { create: 'DONE', services: 'DONE', ui5AppId: 'DONE', migration: 'DONE', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' },
         });
         const puts = calls.filter(c => c.method === 'PUT');
         expect(puts).toHaveLength(1);
@@ -187,7 +189,7 @@ describe('createIamApp with INA1 and ui5AppId', () => {
         const [result, error] = await createIamApp(STATE, requestor, { ...options, appName: 'ZSNAP_BC_LEAN2_EXT' });
 
         expect(error).toBeNull();
-        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', publish: 'DONE' });
+        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' });
         expect(result?.ui5AppId).toBe('ZSNAP_BC_UIAD_LEAN2');
         expect(calls.some(c => c.method === 'PUT' || c.params?.['_action'] === 'LOCK')).toBe(false);
     });
@@ -197,7 +199,7 @@ describe('createIamApp with INA1 and ui5AppId', () => {
 
         const [result] = await createIamApp(STATE, requestor, { ...options, appName: 'ZSNAP_BC_LEAN2_EXT', ui5AppId: 'ZSNAP_BC_UIAD_OTHER', publish: false });
 
-        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'DONE', migration: 'SKIPPED', publish: 'SKIPPED' });
+        expect(result?.steps).toEqual({ create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'DONE', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'SKIPPED' });
         expect(calls.find(c => c.method === 'PUT')!.body).toContain('<sia6:ui5AppId>ZSNAP_BC_UIAD_OTHER</sia6:ui5AppId>');
         expect(calls.some(c => c.path.endsWith('/service/detail'))).toBe(false);
     });

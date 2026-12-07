@@ -34,6 +34,51 @@ export interface IamAppService {
     runtimeName: string;
 }
 
+/** An authorization to put on an IAM app's Authorizations tab (one instance of an authorization object) */
+export interface IamAppAuthorization {
+    authObject: string;
+    /** Fields left empty for the business role to restrict */
+    openFields: string[];
+    /** Fields pinned to a value (e.g. an activity) */
+    fixedValues: { field: string; value: string }[];
+}
+
+/** Fields of an added authorization's object that the request named neither open nor fixed (written empty) */
+export interface IamAuthFieldsLeftOpen {
+    authObject: string;
+    fields: string[];
+}
+
+/** One value range of an authorization field */
+export interface IamAuthFieldRange {
+    low: string;
+    high: string;
+}
+
+/** An authorization field as stored on an IAM app; ranges with an empty low and high are left out (an open field has none) */
+export interface IamAuthFieldValues {
+    field: string;
+    ranges: IamAuthFieldRange[];
+}
+
+/** An authorization instance (authItem) as stored on an IAM app */
+export interface IamAppAuthItem {
+    authObject: string;
+    /** authObjectInstID, e.g. '0001' */
+    instanceId: string;
+    fields: IamAuthFieldValues[];
+}
+
+/** A restriction type on an IAM app (or as SAP proposes it) */
+export interface IamAppRestriction {
+    /** Restriction type ID, e.g. a field name */
+    id: string;
+    text: string;
+    writeAccess: boolean;
+    readAccess: boolean;
+    f4Access: boolean;
+}
+
 /** Publish state of an IAM app or business catalog: 'p' published, 'u' unpublished, '' unknown. */
 export type IamPublishStatus = string;
 
@@ -46,6 +91,9 @@ export interface IamAppInfo {
     /** UI5 app (launchpad app descriptor item) the app grants; '' when none */
     ui5AppId: string;
     services: IamAppService[];
+    /** Authorization instances, in document order */
+    authorizations: IamAppAuthItem[];
+    restrictions: IamAppRestriction[];
     /** Not proof of a publish: a new app reads 'p' before it was ever published */
     publishStatus: IamPublishStatus;
     /** '3' once migrated (2608); '' on apps a catalog assignment refuses; null when the document has no such element */
@@ -64,6 +112,8 @@ export interface CreateIamAppOptions {
     services: IamServiceRef[];
     /** UI5 app ID to set (single value; a different existing one is replaced) */
     ui5AppId?: string;
+    /** Authorizations to add (add-only), followed by the restriction types SAP proposes for them */
+    authorizations?: IamAppAuthorization[];
     /** Publish locally after saving (default: true) */
     publish?: boolean;
     /** Overall time limit of the call; the publish wait gets what is left (default: the publish's own 10 min) */
@@ -95,9 +145,27 @@ export interface IamAppResult extends IamCreateOutcome {
     ui5AppIdReplaced: string | null;
     /** migrationStatus was empty and was set to 3 */
     migrated: boolean;
+    /** Requested authorizations newly added; ones already on the app are skipped */
+    authorizationsAdded: IamAppAuthorization[];
+    /** Per authorization added in this run: object fields it named neither open nor fixed, written empty (worth a warning) */
+    fieldsLeftOpen: IamAuthFieldsLeftOpen[];
+    /** Authorization instances on the app that no requested authorization matches (left as they are; [] when none were requested) */
+    authorizationsNotRequested: IamAppAuthItem[];
+    /** Restriction types SAP proposed that the app lacked, added as proposed */
+    restrictionsAdded: IamAppRestriction[];
+    /** Restriction types on the app that SAP's proposal does not list (left as they are; [] when no proposal was read) */
+    restrictionsNotProposed: IamAppRestriction[];
     published: boolean;
     publishStatus: IamPublishStatus;
-    steps: { create: IamStepStatus; services: IamStepStatus; ui5AppId: IamStepStatus; migration: IamStepStatus; publish: IamStepStatus };
+    steps: {
+        create: IamStepStatus;
+        services: IamStepStatus;
+        ui5AppId: IamStepStatus;
+        migration: IamStepStatus;
+        authorizations: IamStepStatus;
+        restrictions: IamStepStatus;
+        publish: IamStepStatus;
+    };
 }
 
 /** One IAM app assigned to a business catalog */
