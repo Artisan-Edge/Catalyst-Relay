@@ -141,7 +141,7 @@ export type { DataPreviewQuery, QueryFilter, BasicFilter, BetweenFilter, ListFil
 
 // Search operations
 export { searchObjects } from './discovery/searchObjects';
-export { findWhereUsed } from './discovery/whereUsed';
+export { findWhereUsed, isUnmappedExtension } from './discovery/whereUsed';
 
 // Transport management
 export { createTransport, MultipleTransportTargetsError } from './transports/createTransport';

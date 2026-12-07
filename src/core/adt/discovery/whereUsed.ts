@@ -12,16 +12,34 @@ import type { AdtRequestor } from '../types';
  */
 export interface Dependency {
     name: string;
+    /** Configured extension, or `adt:<ADT type>` for a type relay has no config for (see isUnmappedExtension) */
     extension: string;
     package: string;
     usageType: string;
     /** ADT URI of the using object (e.g. …/functions/groups/zfoo/includes/lzfoot00) */
     uri?: string;
+    /** Raw ADT type SAP reported (e.g. 'TTYP/DA') */
+    adtType?: string;
 }
 
 import { getConfigByType, getConfigByExtension } from '../types';
 import { objectUri } from '../helpers';
 import { extractError, safeParseXml } from '../../utils/xml';
+
+const USAGE_NS = 'http://www.sap.com/adt/ris/usageReferences';
+const ADTCORE_NS = 'http://www.sap.com/adt/core';
+const PACKAGE_TYPE = 'DEVC/K';
+const UNMAPPED_EXTENSION_PREFIX = 'adt:';
+// Types where-used reports differently from the config's own type
+const TYPE_ALIASES: Record<string, string> = { 'TABL/DS': 'STRU/D' };
+
+/**
+ * True for the extension of a where-used hit whose ADT type relay has no config for
+ * (`adt:<ADT type>`, e.g. `adt:TTYP/DA`). It never matches a configured extension.
+ */
+export function isUnmappedExtension(extension: string): boolean {
+    return extension.startsWith(UNMAPPED_EXTENSION_PREFIX);
+}
 
 /**
  * Find where an object is used (dependencies)
@@ -78,57 +96,111 @@ export async function findWhereUsed(
     return ok(dependencies);
 }
 
+// One referencedObject node of the result tree
+interface UsageNode {
+    name: string;
+    type: string;
+    packageName: string;
+    uri: string;
+    parentUri: string;
+    // false only for an explicit isResult="false" (a container: package, or the object holding a sub-object hit)
+    isResult: boolean;
+    extension: string | null;
+}
+
 // Parse where-used results from XML.
+//
+// The result is a tree (package → object → sub-object, linked by parentUri). Hits of a configured type
+// are kept as before, at any level. An unconfigured hit is reported as its object: the topmost
+// non-package node above it, unless a configured node already stands for it. Packages never count.
 function parseWhereUsed(xml: string): Result<Dependency[], Error> {
-    // Parse XML response.
     const [doc, parseErr] = safeParseXml(xml);
     if (parseErr) { return err(parseErr); }
 
-    // Extract referenced object elements.
-    const dependencies: Dependency[] = [];
-    const referencedObjects = doc.getElementsByTagNameNS(
-        'http://www.sap.com/adt/ris/usageReferences',
-        'referencedObject'
-    );
+    const nodes = readNodes(doc);
+    const byUri = new Map<string, UsageNode>();
+    for (const node of nodes) {
+        if (node.uri && !byUri.has(node.uri)) byUri.set(node.uri, node);
+    }
 
-    // Process each referenced object.
+    const dependencies: Dependency[] = [];
+    const emitted = new Set<UsageNode>();
+    const emit = (node: UsageNode, extension: string) => {
+        if (emitted.has(node)) return;
+        emitted.add(node);
+        dependencies.push(toDependency(node, extension));
+    };
+
+    for (const node of nodes) {
+        if (node.type === PACKAGE_TYPE) continue;
+        if (node.extension) {
+            emit(node, node.extension);
+            continue;
+        }
+        if (!node.isResult) continue;
+
+        const chain = objectChain(node, byUri);
+        if (chain.some(n => n.extension)) continue;
+        const owner = chain[chain.length - 1] ?? node;
+        emit(owner, `${UNMAPPED_EXTENSION_PREFIX}${owner.type}`);
+    }
+
+    return ok(dependencies);
+}
+
+function readNodes(doc: Document): UsageNode[] {
+    const nodes: UsageNode[] = [];
+    const referencedObjects = doc.getElementsByTagNameNS(USAGE_NS, 'referencedObject');
     for (let i = 0; i < referencedObjects.length; i++) {
         const refObj = referencedObjects[i];
         if (!refObj) continue;
 
-        // Extract ADT object element.
-        const adtObject = refObj.getElementsByTagNameNS(
-            'http://www.sap.com/adt/ris/usageReferences',
-            'adtObject'
-        )[0];
+        const adtObject = refObj.getElementsByTagNameNS(USAGE_NS, 'adtObject')[0];
         if (!adtObject) continue;
 
-        // Extract object name and type.
-        const name = adtObject.getAttributeNS('http://www.sap.com/adt/core', 'name') || adtObject.getAttribute('adtcore:name');
-        const type = adtObject.getAttributeNS('http://www.sap.com/adt/core', 'type') || adtObject.getAttribute('adtcore:type');
+        const name = adtObject.getAttributeNS(ADTCORE_NS, 'name') || adtObject.getAttribute('adtcore:name');
+        const type = adtObject.getAttributeNS(ADTCORE_NS, 'type') || adtObject.getAttribute('adtcore:type');
         if (!name || !type) continue;
 
-        // Look up object type configuration.
-        const config = getConfigByType(type);
-        if (!config) continue;
-
-        // Extract package reference if available.
-        const packageRef = adtObject.getElementsByTagNameNS('http://www.sap.com/adt/core', 'packageRef')[0];
+        const packageRef = adtObject.getElementsByTagNameNS(ADTCORE_NS, 'packageRef')[0];
         const packageName = packageRef
-            ? (packageRef.getAttributeNS('http://www.sap.com/adt/core', 'name') || packageRef.getAttribute('adtcore:name'))
+            ? (packageRef.getAttributeNS(ADTCORE_NS, 'name') || packageRef.getAttribute('adtcore:name'))
             : '';
 
-        // Build dependency object.
-        const dependency: Dependency = {
+        nodes.push({
             name,
-            extension: config.extension,
-            package: packageName || '',
-            usageType: 'reference',
-        };
-        const uri = refObj.getAttribute('uri');
-        if (uri) dependency.uri = uri;
-        dependencies.push(dependency);
+            type,
+            packageName: packageName || '',
+            uri: refObj.getAttribute('uri') || '',
+            parentUri: refObj.getAttribute('parentUri') || '',
+            isResult: refObj.getAttribute('isResult') !== 'false',
+            extension: getConfigByType(TYPE_ALIASES[type] ?? type)?.extension ?? null,
+        });
     }
+    return nodes;
+}
 
-    return ok(dependencies);
+// The node and its non-package ancestors, nearest first
+function objectChain(node: UsageNode, byUri: ReadonlyMap<string, UsageNode>): UsageNode[] {
+    const chain = [node];
+    const seen = new Set<UsageNode>([node]);
+    let parent = byUri.get(node.parentUri);
+    while (parent && parent.type !== PACKAGE_TYPE && !seen.has(parent)) {
+        chain.push(parent);
+        seen.add(parent);
+        parent = byUri.get(parent.parentUri);
+    }
+    return chain;
+}
+
+function toDependency(node: UsageNode, extension: string): Dependency {
+    const dependency: Dependency = {
+        name: node.name,
+        extension,
+        package: node.packageName,
+        usageType: 'reference',
+        adtType: node.type,
+    };
+    if (node.uri) dependency.uri = node.uri;
+    return dependency;
 }
