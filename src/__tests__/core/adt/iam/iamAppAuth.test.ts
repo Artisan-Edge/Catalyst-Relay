@@ -1,6 +1,6 @@
 /**
  * Unit Tests for IAM app authorizations and restriction types — read, match, append (add-only), the
- * proposal pass and the read-back check
+ * proposal pass (new types added, flags it sets turned on, never off) and the read-back check
  *
  * Fixtures were captured on Madiba-Cloud-Dev (ZAO, 2026-12-02): sia6-auth-none / sia6-auth-bukrs are
  * apps without and with a hand-made authorization; sia6-auth-saved is what SAP stored for a minimal PUT.
@@ -32,6 +32,16 @@ const WERKS_RESTRICTION = a('restriction', a('id', 'WERKS') + a('text', 'Plant')
 // A proposal listing the restriction types after BUKRS too
 const proposalWith = (extra: string): string => fixture('sia6-restriction-proposal.xml').replace('</commonAuthorization:restrictions>', `${extra}</commonAuthorization:restrictions>`);
 const proposedWhenAuthorized = (doc: string): string => doc.includes('<commonAuthorization:authObject>F_BKPF_BUK') ? fixture('sia6-restriction-proposal.xml') : fixture('sia6-restriction-proposal-empty.xml');
+
+// Value help (F4) on company code. Not probed on SAP: assumes the proposal sets f4Access once an ACTVT F4 instance is saved.
+const WANTED_F4: IamAppAuthorization = { ...WANTED, fixedValues: [{ field: 'ACTVT', value: 'F4' }] };
+const BUKRS_F4_PROPOSED = { ...BUKRS_PROPOSED, f4Access: true };
+const F4_TRUE = a('f4Access', 'true');
+const F4_FALSE = a('f4Access', 'false');
+const proposedWithF4 = (doc: string): string => doc.includes(a('lowValue', 'F4')) ? fixture('sia6-restriction-proposal.xml').replace(F4_FALSE, F4_TRUE) : proposedWhenAuthorized(doc);
+// The Q01 app as deployed before value help: BUKRS read-only
+const READ_ONLY_APP = fixture('sia6-auth-bukrs.xml').replace(F4_TRUE, F4_FALSE);
+const withF4Instance = (doc: string): string => doc.replace('</commonAuthorization:authItem></commonAuthorization:authItems>', `</commonAuthorization:authItem>${authItem('0002', 'F4')}</commonAuthorization:authItems>`);
 
 interface EndpointOptions {
     /** The proposal for the current document (default: BUKRS once the app has F_BKPF_BUK) */
@@ -121,6 +131,20 @@ describe('IAM app authorizations (apply)', () => {
         expect(body).toContain(a('restriction', a('id', 'BUKRS') + a('text', 'Company Code') + a('writeAccess', 'false') + a('readAccess', 'true') + a('f4Access', 'false')));
     });
 
+    it('sets the flags of a restriction type already in the document, keeping its id and text', () => {
+        const [body, error] = applyIamAppChanges(READ_ONLY_APP, {}, { restrictionFlags: [BUKRS_F4_PROPOSED] });
+
+        expect(error).toBeNull();
+        expect(body).toContain(a('restriction', a('id', 'BUKRS') + a('text', 'Company Code') + a('writeAccess', 'false') + a('readAccess', 'true') + F4_TRUE));
+        expect(body?.match(/<commonAuthorization:restriction>/g)).toHaveLength(1);
+    });
+
+    it('refuses to set the flags of a restriction type the document lacks', () => {
+        const [, error] = applyIamAppChanges(fixture('sia6-auth-none.xml'), {}, { restrictionFlags: [BUKRS_F4_PROPOSED] });
+
+        expect(error?.message).toBe('IAM app document has no restriction type BUKRS to update');
+    });
+
     it('needs the object detail of each authorization', () => {
         const [, error] = applyIamAppChanges(fixture('sia6-auth-none.xml'), { authorizations: [WANTED] });
 
@@ -151,7 +175,7 @@ describe('saveIamAppChanges with authorizations', () => {
         expect(error).toBeNull();
         expect(result).toEqual({
             saved: true, services: [], previousUi5AppId: null, migrated: false,
-            authorizationsAdded: [WANTED], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [BUKRS_PROPOSED], restrictionsNotProposed: [],
+            authorizationsAdded: [WANTED], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [BUKRS_PROPOSED], restrictionsUpdated: [], restrictionsNotProposed: [],
         });
         const app = '/sia6/zsnap_f70s_q21_ext';
         expect(trace(calls)).toEqual([
@@ -192,9 +216,65 @@ describe('saveIamAppChanges with authorizations', () => {
         expect(error).toBeNull();
         expect(result).toEqual({
             saved: false, services: [], previousUi5AppId: null, migrated: false,
-            authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsNotProposed: [],
+            authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsUpdated: [], restrictionsNotProposed: [],
         });
         expect(trace(calls)).toEqual(['GET /sia6/zsnap_f70s_q01_ext', 'GET /sia6/restrictionType/proposal']);
+    });
+
+    it('adds the value help instance, then turns on the f4 flag the proposal sets on the existing restriction type', async () => {
+        const { requestor, calls } = recorder(authEndpoint(READ_ONLY_APP, { proposal: proposedWithF4 }));
+
+        const [result, error] = await saveIamAppChanges(requestor, Q01, { authorizations: [WANTED, WANTED_F4] });
+
+        expect(error).toBeNull();
+        expect(result).toMatchObject({ saved: true, authorizationsAdded: [WANTED_F4], restrictionsAdded: [], restrictionsUpdated: [BUKRS_F4_PROPOSED], restrictionsNotProposed: [] });
+        const app = '/sia6/zsnap_f70s_q01_ext';
+        expect(trace(calls)).toEqual([
+            `GET ${app}`,
+            `POST ${app} LOCK`, `GET ${app}`, 'GET /sia6/auth/detail', `PUT ${app}`, `POST ${app} UNLOCK`,
+            'GET /sia6/restrictionType/proposal',
+            `POST ${app} LOCK`, `GET ${app}`, `PUT ${app}`, `POST ${app} UNLOCK`,
+            `GET ${app}`,
+        ]);
+        const puts = calls.filter(call => call.method === 'PUT');
+        expect(puts[0]!.body).toContain(authItem('0002', 'F4'));
+        expect(puts[0]!.body).toContain(F4_FALSE);
+        expect(puts[1]!.body).toContain(a('restriction', a('id', 'BUKRS') + a('text', 'Company Code') + a('writeAccess', 'false') + a('readAccess', 'true') + F4_TRUE));
+        expect(puts[1]!.body?.match(/<commonAuthorization:id>BUKRS</g)).toHaveLength(1);
+    });
+
+    it('turns on a proposed flag on an app that has every authorization, saving only the restriction type', async () => {
+        const { requestor, calls } = recorder(authEndpoint(withF4Instance(READ_ONLY_APP), { proposal: proposedWithF4 }));
+
+        const [result, error] = await saveIamAppChanges(requestor, Q01, { authorizations: [WANTED, WANTED_F4] });
+
+        expect(error).toBeNull();
+        expect(result).toMatchObject({ saved: true, authorizationsAdded: [], restrictionsAdded: [], restrictionsUpdated: [BUKRS_F4_PROPOSED] });
+        const app = '/sia6/zsnap_f70s_q01_ext';
+        expect(trace(calls)).toEqual([
+            `GET ${app}`, 'GET /sia6/restrictionType/proposal',
+            `POST ${app} LOCK`, `GET ${app}`, `PUT ${app}`, `POST ${app} UNLOCK`,
+            `GET ${app}`,
+        ]);
+    });
+
+    it('never turns a flag off and does not save when the proposal sets no flag the app lacks', async () => {
+        const { requestor, calls } = recorder(authEndpoint(withF4Instance(fixture('sia6-auth-bukrs.xml'))));
+
+        const [result, error] = await saveIamAppChanges(requestor, Q01, { authorizations: [WANTED, WANTED_F4] });
+
+        expect(error).toBeNull();
+        expect(result).toMatchObject({ saved: false, restrictionsAdded: [], restrictionsUpdated: [] });
+        expect(calls.some(call => call.method === 'PUT' || call.params?.['_action'] === 'LOCK')).toBe(false);
+    });
+
+    it('fails when SAP does not keep a flag turned on', async () => {
+        const keepF4Off = (body: string): string => body.replaceAll(F4_TRUE, F4_FALSE);
+        const { requestor } = recorder(authEndpoint(withF4Instance(READ_ONLY_APP), { proposal: proposedWithF4, store: keepF4Off }));
+
+        const [, error] = await saveIamAppChanges(requestor, Q01, { authorizations: [WANTED, WANTED_F4] });
+
+        expect(error?.message).toBe(`IAM app ${Q01} was saved, but SAP did not keep f4Access on restriction type BUKRS`);
     });
 
     it('keeps and reports authorizations and restriction types it was not asked for', async () => {
@@ -224,6 +304,7 @@ describe('saveIamAppChanges with authorizations', () => {
 
         expect(error).toBeNull();
         expect(result?.restrictionsAdded).toEqual([{ id: 'GSBER', text: 'Business Area', writeAccess: false, readAccess: true, f4Access: false }]);
+        expect(result?.restrictionsUpdated).toEqual([]);
         const put = calls.find(call => call.method === 'PUT')!;
         expect(put.body).toContain(`${a('f4Access', 'true')}</commonAuthorization:restriction>${gsber}</commonAuthorization:restrictions>`);
         expect(put.body?.match(/<commonAuthorization:id>BUKRS</g)).toHaveLength(1);
@@ -270,7 +351,7 @@ describe('createIamApp with authorizations', () => {
 
         expect(firstErr).toBeNull();
         expect(first).toMatchObject({
-            changed: true, authorizationsAdded: [WANTED], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [BUKRS_PROPOSED], restrictionsNotProposed: [],
+            changed: true, authorizationsAdded: [WANTED], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [BUKRS_PROPOSED], restrictionsUpdated: [], restrictionsNotProposed: [],
             steps: { create: 'SKIPPED', services: 'SKIPPED', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'DONE', restrictions: 'DONE', publish: 'SKIPPED' },
         });
 
@@ -279,6 +360,23 @@ describe('createIamApp with authorizations', () => {
 
         expect(secondErr).toBeNull();
         expect(second).toMatchObject({ changed: false, authorizationsAdded: [], restrictionsAdded: [], steps: { authorizations: 'SKIPPED', restrictions: 'SKIPPED' } });
+        expect(calls.slice(firstCalls).some(call => call.method === 'PUT' || call.params?.['_action'] === 'LOCK')).toBe(false);
+    });
+
+    it('reports an upgraded restriction type as a restrictions step, then finds it on a re-run', async () => {
+        const { requestor, calls } = recorder(authEndpoint(withF4Instance(READ_ONLY_APP), { proposal: proposedWithF4 }));
+        const upgrade = { ...base, appName: Q01, authorizations: [WANTED, WANTED_F4] };
+
+        const [first, firstErr] = await createIamApp(STATE, requestor, upgrade);
+
+        expect(firstErr).toBeNull();
+        expect(first).toMatchObject({ changed: true, restrictionsAdded: [], restrictionsUpdated: [BUKRS_F4_PROPOSED], steps: { authorizations: 'SKIPPED', restrictions: 'DONE' } });
+
+        const firstCalls = calls.length;
+        const [second, secondErr] = await createIamApp(STATE, requestor, upgrade);
+
+        expect(secondErr).toBeNull();
+        expect(second).toMatchObject({ changed: false, restrictionsUpdated: [], steps: { restrictions: 'SKIPPED' } });
         expect(calls.slice(firstCalls).some(call => call.method === 'PUT' || call.params?.['_action'] === 'LOCK')).toBe(false);
     });
 

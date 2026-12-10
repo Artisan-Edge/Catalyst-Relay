@@ -1,10 +1,11 @@
 /**
- * IAM App (SIA6) authorizations and restriction types — read, match, look up and append
+ * IAM App (SIA6) authorizations and restriction types — read, match, look up, append and upgrade
  *
  * Both live in the app document under http://www.sap.com/aps/common/authorization. Relay only
- * appends: an authorization instance (authItem) with its object's fields, and the restriction
- * types SAP proposes from the app's saved authorizations. SAP fills texts, val, isActvt and the
- * instance UUID on save.
+ * adds: an authorization instance (authItem) with its object's fields, the restriction types SAP
+ * proposes from the app's saved authorizations, and on a restriction type already on the app the
+ * access flags the proposal turns on (never off). SAP fills texts, val, isActvt and the instance
+ * UUID on save.
  */
 
 import type { AsyncResult, Result } from '../../../types/result';
@@ -26,6 +27,9 @@ const PROPOSAL_ACCEPT = 'application/vnd.sap.adt.sia6.restrictiontypeproposal+xm
 const AUTH_STATUS = 'U';
 const FIRST_INSTANCE_ID = '0001';
 const INSTANCE_ID_LENGTH = 4;
+// Access flags of a restriction type, in document order
+const RESTRICTION_FLAGS = ['writeAccess', 'readAccess', 'f4Access'] as const;
+export type IamRestrictionFlag = typeof RESTRICTION_FLAGS[number];
 
 /** An authorization object as auth/detail returns it for an app */
 export interface IamAuthObjectDetail {
@@ -93,6 +97,35 @@ export function sameIamAuthorization(a: IamAppAuthorization, b: IamAppAuthorizat
 /** Whether a restriction type ID is among the restrictions */
 export function hasIamRestriction(restrictions: readonly IamAppRestriction[], id: string): boolean {
     return restrictions.some(restriction => iamName(restriction.id) === iamName(id));
+}
+
+/**
+ * Restriction types on the app whose flags a proposal widens: each with every flag the proposal
+ * sets true turned on, the rest as on the app (a flag is never turned off; text kept).
+ *
+ * @param current - Restriction types on the app
+ * @param proposed - Restriction types SAP proposes
+ * @returns The upgraded restriction types, in the app's order ([] when none)
+ */
+export function upgradedIamRestrictions(current: readonly IamAppRestriction[], proposed: readonly IamAppRestriction[]): IamAppRestriction[] {
+    const upgraded: IamAppRestriction[] = [];
+    for (const restriction of current) {
+        const proposal = proposed.find(candidate => iamName(candidate.id) === iamName(restriction.id));
+        if (!proposal) continue;
+        if (!RESTRICTION_FLAGS.some(flag => proposal[flag] && !restriction[flag])) continue;
+        upgraded.push({
+            ...restriction,
+            writeAccess: restriction.writeAccess || proposal.writeAccess,
+            readAccess: restriction.readAccess || proposal.readAccess,
+            f4Access: restriction.f4Access || proposal.f4Access,
+        });
+    }
+    return upgraded;
+}
+
+/** Flags set on the written restriction type that the stored one lacks ([] when it kept them all) */
+export function lostIamRestrictionFlags(stored: IamAppRestriction, written: IamAppRestriction): IamRestrictionFlag[] {
+    return RESTRICTION_FLAGS.filter(flag => written[flag] && !stored[flag]);
 }
 
 /**
@@ -239,12 +272,37 @@ export function appendIamRestrictions(doc: Document, root: Element, restrictions
     for (const restriction of restrictions) {
         const fields = [element(doc, 'id', restriction.id)];
         if (restriction.text) fields.push(element(doc, 'text', restriction.text));
-        fields.push(
-            element(doc, 'writeAccess', String(restriction.writeAccess)),
-            element(doc, 'readAccess', String(restriction.readAccess)),
-            element(doc, 'f4Access', String(restriction.f4Access)),
-        );
+        fields.push(...RESTRICTION_FLAGS.map(flag => element(doc, flag, String(restriction[flag]))));
         container.appendChild(element(doc, 'restriction', fields));
+    }
+    return ok(undefined);
+}
+
+/**
+ * Set the access flags of restriction types already in an app document (matched by ID; id and
+ * text are left as they are). A missing flag element is appended.
+ *
+ * @param doc - App document being edited
+ * @param root - Its sia6 root
+ * @param restrictions - Restriction types with the flags to write
+ * @returns void or error
+ */
+export function setIamRestrictionFlags(doc: Document, root: Element, restrictions: readonly IamAppRestriction[]): Result<void, Error> {
+    const container = root.getElementsByTagNameNS(AUTH_NS, 'restrictions')[0];
+    if (!container) return err(new Error(`IAM app document has no ${AUTH_PREFIX}:restrictions element`));
+
+    for (const restriction of restrictions) {
+        const target = children(container, 'restriction').find(candidate => iamName(childValue(candidate, 'id')) === iamName(restriction.id));
+        if (!target) return err(new Error(`IAM app document has no restriction type ${restriction.id} to update`));
+        for (const flag of RESTRICTION_FLAGS) {
+            const existing = firstChild(target, flag);
+            if (!existing) {
+                target.appendChild(element(doc, flag, String(restriction[flag])));
+                continue;
+            }
+            while (existing.firstChild) existing.removeChild(existing.firstChild);
+            existing.appendChild(doc.createTextNode(String(restriction[flag])));
+        }
     }
     return ok(undefined);
 }

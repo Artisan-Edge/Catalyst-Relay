@@ -171,7 +171,7 @@ describe('createIamApp (orchestration)', () => {
         const [result, error] = await createIamApp(STATE, requestor, { appName: 'zb_ext', packageName: 'zbeacon', description: 'Test app', transport: 'TR1', services: [{ name: 'ZB_UI_V4', type: 'G4BA' }] });
 
         expect(error).toBeNull();
-        expect(result).toEqual({ name: 'ZB_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZB_UI_V4'], ui5AppId: '', ui5AppIdReplaced: null, migrated: false, authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsNotProposed: [], published: true, publishStatus: 'p', steps: { create: 'DONE', services: 'DONE', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' } });
+        expect(result).toEqual({ name: 'ZB_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZB_UI_V4'], ui5AppId: '', ui5AppIdReplaced: null, migrated: false, authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsUpdated: [], restrictionsNotProposed: [], published: true, publishStatus: 'p', steps: { create: 'DONE', services: 'DONE', ui5AppId: 'SKIPPED', migration: 'SKIPPED', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' } });
         const create = calls.find(c => c.method === 'POST' && c.path === SIA6_PATH)!;
         expect(create.params).toEqual({ corrNr: 'TR1' });
         expect(create.body).toContain('<sia6:appType>EXT</sia6:appType>');

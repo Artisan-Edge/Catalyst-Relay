@@ -2,10 +2,11 @@
  * Create IAM app method (orchestration)
  *
  * Sequences create → one full-document save (new services, UI5 app ID, migration, authorizations)
- * → a save of the restriction types SAP proposes for the requested authorizations → publish
- * locally. Re-running is safe: an existing app is reused (it must be in the requested package),
- * listed services, an equal UI5 app ID, authorizations and restriction types already on the app
- * are skipped (re-checked under the lock), nothing is removed, and migrationStatus is only set on
+ * → a save of the restriction types SAP proposes for the requested authorizations (new ones added,
+ * flags it sets turned on for existing ones) → publish locally. Re-running is safe: an existing app
+ * is reused (it must be in the requested package), listed services, an equal UI5 app ID,
+ * authorizations and restriction types already on the app are skipped (re-checked under the lock),
+ * nothing is removed, no flag is turned off, and migrationStatus is only set on
  * a customer EXT app whose element is empty. The description is
  * set on create only. The publish always runs (unless disabled): publishStatus reads 'p' even
  * before the first publish. A failed or pending publish is returned as publishError beside the
@@ -43,6 +44,7 @@ export async function createIamApp(
         fieldsLeftOpen: [],
         authorizationsNotRequested: [],
         restrictionsAdded: [],
+        restrictionsUpdated: [],
         restrictionsNotProposed: [],
         published: false,
         publishStatus: '',
@@ -112,9 +114,10 @@ export async function createIamApp(
         result.fieldsLeftOpen = saved.fieldsLeftOpen;
         result.authorizationsNotRequested = saved.authorizationsNotRequested;
         result.restrictionsAdded = saved.restrictionsAdded;
+        result.restrictionsUpdated = saved.restrictionsUpdated;
         result.restrictionsNotProposed = saved.restrictionsNotProposed;
         if (saved.authorizationsAdded.length > 0) result.steps.authorizations = 'DONE';
-        if (saved.restrictionsAdded.length > 0) result.steps.restrictions = 'DONE';
+        if (saved.restrictionsAdded.length > 0 || saved.restrictionsUpdated.length > 0) result.steps.restrictions = 'DONE';
         result.changed ||= saved.saved;
     }
 

@@ -153,6 +153,8 @@ export interface IamAppResult extends IamCreateOutcome {
     authorizationsNotRequested: IamAppAuthItem[];
     /** Restriction types SAP proposed that the app lacked, added as proposed */
     restrictionsAdded: IamAppRestriction[];
+    /** Restriction types on the app given the access flags SAP's proposal sets true (as written; flags are never turned off) */
+    restrictionsUpdated: IamAppRestriction[];
     /** Restriction types on the app that SAP's proposal does not list (left as they are; [] when no proposal was read) */
     restrictionsNotProposed: IamAppRestriction[];
     published: boolean;
