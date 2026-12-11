@@ -161,7 +161,7 @@ describe('createIamApp with INA1 and ui5AppId', () => {
         expect(error).toBeNull();
         expect(result).toEqual({
             name: 'ZSNAP_BC_CLI_EXT', created: true, changed: true, descriptionUpdated: false, descriptionDiffers: false, servicesAdded: ['ZSNAP_BC_MDA_SB'], ui5AppId: 'ZSNAP_BC_UIAD_LEAN2', ui5AppIdReplaced: null, migrated: true,
-            authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsNotProposed: [],
+            authorizationsAdded: [], fieldsLeftOpen: [], authorizationsNotRequested: [], restrictionsAdded: [], restrictionsUpdated: [], restrictionsNotProposed: [],
             published: true, publishStatus: 'p',
             steps: { create: 'DONE', services: 'DONE', ui5AppId: 'DONE', migration: 'DONE', authorizations: 'SKIPPED', restrictions: 'SKIPPED', publish: 'DONE' },
         });

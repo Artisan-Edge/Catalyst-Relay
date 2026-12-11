@@ -16,6 +16,12 @@ import { checkResponse } from '../helpers';
 import { REQUEST_TIMEOUT_MESSAGE } from '../../utils/headers';
 import { KIND_LABELS } from './helpers';
 
+/** Objects published with this wait: the IAM kinds and the communication scenario (SCO1) */
+export type PublishableKind = IamObjectKind | 'sco1';
+
+const PUBLISHABLE_LABELS: Record<PublishableKind, string> = { ...KIND_LABELS, sco1: 'communication scenario' };
+const COM_NS_PREFIX = 'http://www.sap.com/com/';
+
 const UNPUBLISHED_STATUS = 'u';
 // 'u' ends a run unpublished: re-post once, then report the publish as pending
 const MAX_UNPUBLISHED_RUNS = 2;
@@ -60,7 +66,7 @@ export type IamPublishFailure = 'pending' | 'status' | 'response' | 'request';
 
 /** A failed or pending publish (Error.name is 'IamPublishError'; the object is kind + objectName) */
 export class IamPublishError extends Error {
-    readonly kind: IamObjectKind;
+    readonly kind: PublishableKind;
     readonly objectName: string;
     readonly failure: IamPublishFailure;
     /** Last publishingStatusText read (null when none was) */
@@ -70,7 +76,7 @@ export class IamPublishError extends Error {
     /** The object may still publish (not a definitive failure): record it and retry later */
     readonly pending: boolean;
 
-    constructor(message: string, kind: IamObjectKind, objectName: string, failure: IamPublishFailure, lastStatus: string | null, timedOut = false) {
+    constructor(message: string, kind: PublishableKind, objectName: string, failure: IamPublishFailure, lastStatus: string | null, timedOut = false) {
         super(message);
         this.name = 'IamPublishError';
         this.kind = kind;
@@ -83,7 +89,7 @@ export class IamPublishError extends Error {
 }
 
 export interface IamPublishRequest {
-    kind: IamObjectKind;
+    kind: PublishableKind;
     /** Object name (upper case) */
     name: string;
     path: string;
@@ -121,7 +127,7 @@ export async function publishAndWait(
     const minGap = timing(options.minAttemptDelayMs, DEFAULT_MIN_ATTEMPT_DELAY_MS);
     // 0 is valid: a caller whose own deadline ran out gets a pending result without a POST
     const deadline = Date.now() + timing(options.deadlineMs, DEFAULT_DEADLINE_MS);
-    const label = `${KIND_LABELS[request.kind]} ${request.name}`;
+    const label = `${PUBLISHABLE_LABELS[request.kind]} ${request.name}`;
     const fail = (message: string, failure: IamPublishFailure, lastStatus: string | null, timedOut = false): IamPublishError =>
         new IamPublishError(message, request.kind, request.name, failure, lastStatus, timedOut);
     const outOfTime = (lastStatus: string | null): IamPublishError =>
@@ -173,14 +179,15 @@ export async function publishAndWait(
 /**
  * publishingStatusText of a publish response ('' when the element is empty or self-closing), or null
  * when the response is not a clean publishingStatus document: another root (with a kind, another
- * namespace than http://www.sap.com/iam/<kind>), no publishingStatusText child, or a message/error child.
+ * namespace than http://www.sap.com/iam/<kind>, or http://www.sap.com/com/sco1 for a scenario), no
+ * publishingStatusText child, or a message/error child.
  */
-export function publishingStatusText(xml: string, kind?: IamObjectKind): string | null {
+export function publishingStatusText(xml: string, kind?: PublishableKind): string | null {
     const [doc, parseErr] = safeParseXml(xml);
     if (parseErr) return null;
     const root = doc.documentElement;
     if (!root || root.localName !== STATUS_ROOT) return null;
-    if (kind && root.namespaceURI !== `${IAM_NS_PREFIX}${kind}`) return null;
+    if (kind && root.namespaceURI !== statusNamespace(kind)) return null;
 
     let statusText: string | null = null;
     for (let node = root.firstChild; node; node = node.nextSibling) {
@@ -190,6 +197,11 @@ export function publishingStatusText(xml: string, kind?: IamObjectKind): string 
         if (element.localName === STATUS_TEXT && statusText === null) statusText = element.textContent?.trim() ?? '';
     }
     return statusText;
+}
+
+// SAP answers a scenario publish in the com namespace, an IAM publish in the iam one
+function statusNamespace(kind: PublishableKind): string {
+    return kind === 'sco1' ? `${COM_NS_PREFIX}${kind}` : `${IAM_NS_PREFIX}${kind}`;
 }
 
 function isTransient(response: Response | null, requestErr: Error | null): boolean {

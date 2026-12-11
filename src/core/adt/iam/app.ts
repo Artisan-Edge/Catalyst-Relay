@@ -33,11 +33,14 @@ import {
     checkIamAuthorization,
     hasIamAuthorization,
     hasIamRestriction,
+    lostIamRestrictionFlags,
     parseAppAuthorizations,
     proposeIamAppRestrictions,
     readIamAuthObjectDetail,
     sameIamAuthorization,
+    setIamRestrictionFlags,
     unlistedIamAuthFields,
+    upgradedIamRestrictions,
 } from './appAuthorizations';
 import { isServiceListed, splitServiceName } from './serviceName';
 
@@ -75,6 +78,8 @@ export interface IamAppDocumentAdditions {
     authDetails?: IamAuthObjectDetail[];
     /** Restriction types to append */
     restrictions?: IamAppRestriction[];
+    /** Restriction types already in the document whose flags to set as given */
+    restrictionFlags?: IamAppRestriction[];
 }
 
 /** What a save applied, after re-checking the document read under the lock */
@@ -95,8 +100,16 @@ export interface IamAppSaveResult {
     authorizationsNotRequested: IamAppAuthItem[];
     /** Proposed restriction types appended */
     restrictionsAdded: IamAppRestriction[];
+    /** Restriction types on the app given the flags the proposal sets true (as written; flags are never turned off) */
+    restrictionsUpdated: IamAppRestriction[];
     /** Restriction types on the app the proposal does not list ([] when no proposal was read) */
     restrictionsNotProposed: IamAppRestriction[];
+}
+
+// Restriction types a restriction save wrote
+interface RestrictionWrites {
+    added: IamAppRestriction[];
+    updated: IamAppRestriction[];
 }
 
 // One locked save: what it applied, and the app as read under the lock (before the PUT)
@@ -274,8 +287,9 @@ export async function resolveIamServices(
  *
  * With authorizations (add-only): each missing one's object is looked up (auth/detail) and an
  * instance appended. While a requested authorization is on the app, a second locked save appends
- * the restriction types SAP proposes from the saved authorizations that the app lacks. A final read
- * checks that SAP kept everything appended (it drops unknown restriction types without a message).
+ * the restriction types SAP proposes from the saved authorizations that the app lacks, and turns on
+ * the flags the proposal sets on types the app has (never off; no PUT when nothing differs). A final
+ * read checks that SAP kept everything written (it drops unknown restriction types without a message).
  *
  * @param client - ADT client
  * @param name - IAM app name
@@ -313,17 +327,20 @@ export async function saveIamAppChanges(
         if (proposalErr) return err(proposalErr);
         result.restrictionsNotProposed = current.restrictions.filter(restriction => !hasIamRestriction(proposed, restriction.id));
 
-        if (proposed.some(restriction => !hasIamRestriction(current.restrictions, restriction.id))) {
-            const [added, addErr] = await withAppLock(client, appName, lockHandle => putRestrictions(client, appName, proposed, lockHandle, transport));
-            if (addErr) return err(addErr);
-            result.restrictionsAdded = added;
-            if (added.length > 0) result.saved = true;
+        const lacking = proposed.some(restriction => !hasIamRestriction(current.restrictions, restriction.id));
+        if (lacking || upgradedIamRestrictions(current.restrictions, proposed).length > 0) {
+            const [written, writeErr] = await withAppLock(client, appName, lockHandle => putRestrictions(client, appName, proposed, lockHandle, transport));
+            if (writeErr) return err(writeErr);
+            result.restrictionsAdded = written.added;
+            result.restrictionsUpdated = written.updated;
+            if (written.added.length > 0 || written.updated.length > 0) result.saved = true;
         }
     }
 
     // Verify: SAP answers 200 even when it drops what it does not know
-    if (result.authorizationsAdded.length === 0 && result.restrictionsAdded.length === 0) return ok(result);
-    const [, verifyErr] = await verifyAdded(client, appName, result.authorizationsAdded, result.restrictionsAdded);
+    const writeCount = result.authorizationsAdded.length + result.restrictionsAdded.length + result.restrictionsUpdated.length;
+    if (writeCount === 0) return ok(result);
+    const [, verifyErr] = await verifySaved(client, appName, result);
     if (verifyErr) return err(verifyErr);
     return ok(result);
 }
@@ -423,26 +440,27 @@ async function putChanges(
     return ok({ result: { ...result, saved: true, fieldsLeftOpen: fieldsLeftOpen(pending.authorizations ?? [], authDetails) }, current });
 }
 
-// Pass 2 under the lock: append the proposed restriction types the app still lacks.
+// Pass 2 under the lock: append the proposed restriction types the app still lacks, turn on the flags the proposal widens.
 async function putRestrictions(
     client: AdtRequestor,
     appName: string,
     proposed: readonly IamAppRestriction[],
     lockHandle: string,
     transport?: string
-): AsyncResult<IamAppRestriction[], Error> {
+): AsyncResult<RestrictionWrites, Error> {
     const [read, readErr] = await readAppDocument(client, appName);
     if (readErr) return err(readErr);
 
     const missing = proposed.filter(restriction => !hasIamRestriction(read.current.restrictions, restriction.id));
-    if (missing.length === 0) return ok([]);
+    const upgraded = upgradedIamRestrictions(read.current.restrictions, proposed);
+    if (missing.length === 0 && upgraded.length === 0) return ok({ added: [], updated: [] });
 
-    const [body, buildErr] = applyIamAppChanges(read.xml, {}, { restrictions: missing });
+    const [body, buildErr] = applyIamAppChanges(read.xml, {}, { restrictions: missing, restrictionFlags: upgraded });
     if (buildErr) return err(buildErr);
 
     const [, putErr] = await putAppDocument(client, appName, body, lockHandle, transport);
     if (putErr) return err(putErr);
-    return ok(missing);
+    return ok({ added: missing, updated: upgraded });
 }
 
 // The app document as read, and parsed.
@@ -493,23 +511,28 @@ async function readAuthObjects(
     return ok(details);
 }
 
-// Re-read the app and fail on anything appended that SAP did not keep.
-async function verifyAdded(
-    client: AdtRequestor,
-    appName: string,
-    authorizations: readonly IamAppAuthorization[],
-    restrictions: readonly IamAppRestriction[]
-): AsyncResult<void, Error> {
+// Re-read the app and fail on anything appended, or any flag turned on, that SAP did not keep.
+async function verifySaved(client: AdtRequestor, appName: string, saved: IamAppSaveResult): AsyncResult<void, Error> {
     const [app, readErr] = await readIamApp(client, appName);
     if (readErr) return err(readErr);
     if (!app) return err(new Error(`IAM app ${appName} does not exist after saving it`));
 
     const lost = [
-        ...authorizations.filter(wanted => !hasIamAuthorization(app.authorizations, wanted)).map(wanted => `authorization ${iamName(wanted.authObject)}`),
-        ...restrictions.filter(restriction => !hasIamRestriction(app.restrictions, restriction.id)).map(restriction => `restriction type ${restriction.id}`),
+        ...saved.authorizationsAdded.filter(wanted => !hasIamAuthorization(app.authorizations, wanted)).map(wanted => `authorization ${iamName(wanted.authObject)}`),
+        ...saved.restrictionsAdded.filter(restriction => !hasIamRestriction(app.restrictions, restriction.id)).map(restriction => `restriction type ${restriction.id}`),
+        ...saved.restrictionsUpdated.flatMap(restriction => lostRestrictionFlags(app.restrictions, restriction)),
     ];
     if (lost.length === 0) return ok(undefined);
     return err(new Error(`IAM app ${appName} was saved, but SAP did not keep ${lost.join(', ')}`));
+}
+
+// What of an upgraded restriction type the stored app lacks: the type itself, or the flags turned on.
+function lostRestrictionFlags(stored: readonly IamAppRestriction[], written: IamAppRestriction): string[] {
+    const kept = stored.find(restriction => iamName(restriction.id) === iamName(written.id));
+    if (!kept) return [`restriction type ${written.id}`];
+    const flags = lostIamRestrictionFlags(kept, written);
+    if (flags.length === 0) return [];
+    return [`${flags.join(', ')} on restriction type ${written.id}`];
 }
 
 // Per authorization written: the object's fields it did not name (an authorization naming them all is not listed)
@@ -533,6 +556,7 @@ function emptySaveResult(): IamAppSaveResult {
         fieldsLeftOpen: [],
         authorizationsNotRequested: [],
         restrictionsAdded: [],
+        restrictionsUpdated: [],
         restrictionsNotProposed: [],
     };
 }
@@ -565,8 +589,8 @@ export function serviceRefOf(row: Record<string, string>): IamServiceRef {
  * @param xml - IAM app blues XML as read
  * @param changes - Service rows to append, UI5 app ID and migration status to set (migrationStatus only
  *   where the element exists; SAP owns whether it is there), authorizations to append
- * @param additions - Each authorization's object detail (required with changes.authorizations) and
- *   restriction types to append
+ * @param additions - Each authorization's object detail (required with changes.authorizations),
+ *   restriction types to append, and restriction types in the document whose flags to set
  * @returns The document to PUT, or error
  */
 export function applyIamAppChanges(xml: string, changes: IamAppChanges, additions: IamAppDocumentAdditions = {}): Result<string, Error> {
@@ -611,6 +635,10 @@ export function applyIamAppChanges(xml: string, changes: IamAppChanges, addition
     if (additionsWithDetail.length > 0) {
         const [, authErr] = appendIamAuthorizations(doc, root, additionsWithDetail);
         if (authErr) return err(authErr);
+    }
+    if (additions.restrictionFlags && additions.restrictionFlags.length > 0) {
+        const [, flagsErr] = setIamRestrictionFlags(doc, root, additions.restrictionFlags);
+        if (flagsErr) return err(flagsErr);
     }
     if (additions.restrictions && additions.restrictions.length > 0) {
         const [, restrictionErr] = appendIamRestrictions(doc, root, additions.restrictions);

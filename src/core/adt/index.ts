@@ -227,7 +227,27 @@ export {
     publishRoleTemplate,
 } from './iam/roleTemplate';
 export { publishAndWait, publishingStatusText, IamPublishError } from './iam/publish';
-export type { IamPublishFailure, IamPublishRequest } from './iam/publish';
+export type { IamPublishFailure, IamPublishRequest, PublishableKind } from './iam/publish';
+
+// Communication scenarios (SCO1) and the inbound services (SCO2) of service bindings
+export { comName, comDescription } from './com/helpers';
+export { buildScenarioDocument, createCommScenarioObject, readCommScenario, readCommScenarioDocument, parseCommScenario } from './com/scenario';
+export { inboundServiceIdOf, resolveBindingInboundService, readInboundService, findOfferedService } from './com/inboundService';
+export type { BindingInboundService, InboundServiceProblem } from './com/inboundService';
+export { saveCommScenarioChanges, applyCommScenarioChanges } from './com/save';
+export type { CommScenarioChanges, CommScenarioSaveResult } from './com/save';
+export { publishCommScenario } from './com/publish';
+export { readCommScenarioTransport } from './com/transport';
+export type { CommScenarioTransport } from './com/transport';
+export type {
+    CommInboundService,
+    CommInboundAuth,
+    CommScenarioInfo,
+    CommInboundServiceCandidate,
+    CommStepStatus,
+    EnsureCommScenarioOptions,
+    CommScenarioResult,
+} from './com/types';
 export { deleteIamObject, isStillAssigned } from './iam/delete';
 export { findIamAppsUsingBindings } from './iam/bindingUsage';
 export type {
