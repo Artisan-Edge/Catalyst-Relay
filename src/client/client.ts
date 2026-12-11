@@ -69,6 +69,10 @@ import type {
     IamObjectKind,
     IamBindingUsageScan,
     FindIamAppsUsingBindingsOptions,
+    EnsureCommScenarioOptions,
+    CommScenarioResult,
+    CommScenarioInfo,
+    BindingInboundService,
     DeletionCheckResult,
     DeletionResult,
     CreatePackageOptions,
@@ -112,6 +116,7 @@ import * as diffMethods from './methods/diff';
 import * as configMethods from './methods/config';
 import * as businessServiceMethods from './methods/craud/specialcases/businessservices';
 import * as iamMethods from './methods/iam';
+import * as comMethods from './methods/com';
 import * as deletionMethods from './methods/deletion';
 import * as packageMethods from './methods/packages';
 import * as apiReleaseMethods from './methods/apirelease';
@@ -217,6 +222,13 @@ export interface ADTClient {
     deleteIamObject(kind: IamObjectKind, name: string, transport?: string): AsyncResult<void>;
     // IAM apps listing any of the bindings (reads each customer app once; appsScanned 0 means nothing was checked)
     findIamAppsUsingBindings(bindingNames: string[], options?: FindIamAppsUsingBindingsOptions): AsyncResult<IamBindingUsageScan>;
+
+    // Communication scenarios (SCO1): create or update, then publish locally (~2 min) when anything changed
+    ensureCommScenario(options: EnsureCommScenarioOptions): AsyncResult<CommScenarioResult>;
+    readCommScenario(scenarioName: string): AsyncResult<CommScenarioInfo>;
+    publishCommScenario(scenarioName: string, options?: IamPublishOptions): AsyncResult<string, IamPublishError>;
+    // The inbound service (SCO2) a scenario would list for a binding, or why it cannot (missing, unpublished)
+    resolveBindingInboundService(bindingName: string, scenarioName: string | null): AsyncResult<BindingInboundService>;
 
     // Generic deletion service (any type by URI; app variants, which cannot be locked)
     checkDeletion(uris: string[]): AsyncResult<DeletionCheckResult[]>;
@@ -575,6 +587,24 @@ export class ADTClientImpl implements ADTClient {
 
     async findIamAppsUsingBindings(bindingNames: string[], options?: FindIamAppsUsingBindingsOptions): AsyncResult<IamBindingUsageScan> {
         return iamMethods.findIamAppsUsingBindings(this.state, this.requestor, bindingNames, options);
+    }
+
+    // --- Communication scenarios ---
+
+    async ensureCommScenario(options: EnsureCommScenarioOptions): AsyncResult<CommScenarioResult> {
+        return comMethods.ensureCommScenario(this.state, this.requestor, options);
+    }
+
+    async readCommScenario(scenarioName: string): AsyncResult<CommScenarioInfo> {
+        return comMethods.readCommScenario(this.state, this.requestor, scenarioName);
+    }
+
+    async publishCommScenario(scenarioName: string, options?: IamPublishOptions): AsyncResult<string, IamPublishError> {
+        return comMethods.publishCommScenario(this.state, this.requestor, scenarioName, options);
+    }
+
+    async resolveBindingInboundService(bindingName: string, scenarioName: string | null): AsyncResult<BindingInboundService> {
+        return comMethods.resolveBindingInboundService(this.state, this.requestor, bindingName, scenarioName);
     }
 
     // --- Generic deletion service ---
